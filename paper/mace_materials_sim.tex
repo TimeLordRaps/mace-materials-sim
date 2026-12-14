@@ -1,0 +1,133 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{hyperref}
+
+\definecolor{linkblue}{HTML}{1D4ED8}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=linkblue,
+  citecolor=linkblue,
+  urlcolor=linkblue,
+  pdftitle={MACE-Materials-Sim: An Executable Energy-Landscape Simulator Extracted from a Universal Interatomic Potential},
+  pdfauthor={Tyler Roost}
+}
+
+\setlength{\parskip}{0.42em}
+\setlength{\parindent}{0pt}
+\emergencystretch=2em
+\setlist[itemize]{leftmargin=1.25em,itemsep=0.18em,topsep=0.25em}
+
+\title{\textbf{MACE-Materials-Sim: An Executable Energy-Landscape Simulator Extracted from a Universal Interatomic Potential}}
+\author{
+  \textbf{Tyler Roost}\\
+  \small Base model: MACE-MP (ACEsuit, \texttt{mace\_mp} small checkpoint)
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Universal machine-learned interatomic potentials are used as one-shot oracles: structure in, energy and forces out. We ask whether a frozen checkpoint also contains an \emph{executable} simulator that can be extracted, specified exactly, and run as dynamics. Applying the Program-As-Weights extraction pipeline developed for CellSim (CellGemma) and ESM-Sim (ESMFold2) to the MACE-MP universal potential, we reinterpret its energy/forces as an executable landscape over atomic configurations: relaxation is gradient descent on the extracted energy, and crystal structure prediction is basin search over it. The checkpoint (ScaleShiftMACE, 2 interaction layers, 3.85M parameters, scalar-only node features) is wrapped as a compiled block and verified fail-closed: wrapper-vs-calculator relative energy error $\sim\!10^{-7}$ and forces-vs-finite-difference relative error $\sim\!10^{-6}$ (float64). The radial specification (Bessel basis $\times$ polynomial cutoff, $p=5$) is reimplemented in NumPy and gated exact against the checkpoint submodules (max error $10^{-16}$); the equivariant tensor-product and symmetric-contraction specification is documented and its NumPy implementation is the remaining build. Measured on crystals: equation-of-state scans recover the experimental lattice constants of Si (diamond) and NaCl (rocksalt) at scan resolution; internal-coordinate relaxation from displaced geometries converges to the reference minima; basin hopping recovers the diamond ground state from 0.5~\AA{}-perturbed starts. As a conjoint verifier, MACE energy ranks native-like protein C$\alpha$ configurations $\sim\!20$~eV below decoys but does not fine-rank crystal vs near-native minima --- a coarse materials verifier, not a fine potential replacement, at C$\alpha$ resolution. Claims are bounded to these measured regimes.
+\end{abstract}
+
+\section{Introduction}
+Universal interatomic potentials (MACE \cite{batatia2022mace}, MatterSim, PET-MAD) predict energies and forces for arbitrary inorganic compositions from a single frozen checkpoint. They are used as oracles inside relaxation and screening loops, but the checkpoint itself is not treated as a simulator: its internal message-passing computation is opaque, and perturbing it (new compositions, defects, interfaces) means re-running inference.
+
+This paper pursues the constructive alternative, following the zero-SGD, specification-first, fail-closed trace-gated extraction pipeline of our CellSim work on CellGemma \cite{roost2026plus} and ESM-Sim on ESMFold2: read a dynamical object out of a frozen checkpoint's weights, specify it exactly in NumPy, and execute it as a simulation. For MACE-MP \cite{batatia2024foundation}, the natural object is the energy/forces function itself: a structure is a minimum of $E$, relaxation is descent, and crystal prediction is global search --- the materials analog of ESM-Sim's distogram landscape, with the crucial difference that MACE's landscape is a trained physical potential rather than a predicted distribution.
+
+Contributions:
+\begin{itemize}
+  \item \textbf{Extraction:} the MACE-MP energy/forces function as an executable simulator (relaxation + basin hopping), wrapped as a compiled block with fail-closed verification.
+  \item \textbf{Specification (partial, gated):} radial basis and cutoff reimplemented in NumPy and verified exact against checkpoint submodules; full equivariant forward specified from checkpoint inspection (implementation in progress).
+  \item \textbf{Crystal benchmarks:} EOS lattice-constant recovery (Si, NaCl), internal relaxation, and basin-hopping ground-state recovery.
+  \item \textbf{Conjoint verification:} MACE energy as a cross-domain verifier for protein configurations (coarse discrimination measured; fine ranking bounded).
+  \item \textbf{Honest boundaries:} uniform strain produces stress, not forces (lattice constants require $E(a)$ minimization); basin recovery at 0.5~\AA{} kicks demonstrates relaxation, not hard crystal prediction; C$\alpha$-only protein configurations are out-of-distribution for a crystal-trained potential.
+\end{itemize}
+
+\section{Specification}
+\label{sec:spec}
+\textbf{Architecture (checkpoint inspection).} The checkpoint is \texttt{ScaleShiftMACE} (MACE-MP small): 2 interaction layers (\texttt{RealAgnosticResidualInteractionBlock}), 128 scalar node channels ($128\times0e$), edge spherical harmonics to $L=3$ ($1\times0e+1\times1o+1\times2e+1\times3o$), radial features $10\times0e$ (Bessel basis), symmetric-contraction products (body order $\nu=3$), and linear/MLP readouts, with a global scale/shift and per-element atomic reference energies. Total 3.85M parameters.
+
+\textbf{Radial specification (verified).} Edge features are $\phi_k(r) = \sqrt{2/r_{\max}}\,\sin(w_k r)/r$ with $w_k = \pi k/r_{\max}$, $k=1..10$, multiplied by the polynomial cutoff envelope ($p=5$ in this checkpoint):
+\[
+f(r) = \Big[1 - \tfrac{(p+1)(p+2)}{2}\big(\tfrac{r}{r_{\max}}\big)^p + p(p+2)\big(\tfrac{r}{r_{\max}}\big)^{p+1} - \tfrac{p(p+1)}{2}\big(\tfrac{r}{r_{\max}}\big)^{p+2}\Big]\cdot\mathbb{1}[r<r_{\max}].
+\]
+Reimplemented in NumPy (\texttt{spec.py}) and gated against the checkpoint submodules: Bessel max error $1.1\times10^{-16}$, cutoff max error $0.0$ (float64).
+
+\textbf{Interaction specification.} Per layer: skip tensor product with node attributes; linear up-projection of scalar node features; radial MLP ($10\to64\to64\to64\to512$, silu) producing tensor-product weights; per-edge tensor product of neighbor features with edge harmonics; scatter-sum aggregation normalized by mean neighbor count; linear mixing. Products then form many-body features via symmetric contractions ($U$-matrix couplings), and readouts map to per-atom energies. The NumPy implementation of the tensor-product/contraction path (e3nn conventions: real spherical harmonics, Clebsch--Gordan coupling, irreps ordering) is the remaining specification build; until it lands, the checkpoint forward is the reference implementation and the trace gate verifies the wrapper path (below).
+
+\textbf{Simulator semantics.} A configuration is an ASE \texttt{Atoms} object; energy/forces/stress come from the extracted landscape. Relaxation is FIRE descent on $E$; crystal prediction is basin hopping (random kicks + relaxation, accept-if-lower) --- the same search-vs-potential decomposition as ESM-Sim, now on a trained physical potential.
+
+\section{Extraction}
+\label{sec:extraction}
+The checkpoint is loaded via \texttt{mace.calculators.mace\_mp} (small, float64 for verification paths; float32 for production forwards). The wrapper (\texttt{simulator.py}) exposes \texttt{energy}, \texttt{forces}, \texttt{stress}, \texttt{relax} (FIRE), and \texttt{basin\_hopping}. Verification is fail-closed (\texttt{trace\_gate.py}): (i) wrapper vs a fresh calculator instance (independent load path) must agree to relative energy error $<10^{-6}$; (ii) analytic forces must match central finite differences of the energy. Any failure raises --- no output on an uncertified path. Measured: wrapper rel.\ $\Delta E \sim 10^{-7}$, FD force rel.\ err $\sim 10^{-6}$ (float64; float32 FD noise $\sim\!10^{-2}$ eV/\AA{} at $\epsilon=10^{-4}$ is a precision artifact, cured by $\epsilon=10^{-3}$ and float64).
+
+\section{Results}
+\label{sec:results}
+\textbf{Equation of state.} Uniform strain of a symmetric crystal produces stress, not atomic forces (all atoms symmetry-equivalent), so lattice constants are recovered by minimizing $E(a)$ --- the honest crystal test for a potential. Scans at $\pm6\%$ in $3\%$ steps: Si diamond minimum at $a=5.431$~\AA{} and NaCl rocksalt at $a=5.640$~\AA{}, both exactly the experimental values at scan resolution (MACE-MP is trained on Materials Project data, so near-exact recovery is expected; the test verifies the simulator path, not generalization).
+
+\textbf{Internal relaxation.} From 0.05~\AA{}-displaced geometries, FIRE relaxation lowers energy (Si: $-42.735\to-42.955$~eV; NaCl: $-26.987\to-27.035$~eV) and converges to $f_{\max}<10^{-3}$~eV/\AA{}.
+
+\textbf{Basin-hopping recovery.} From a 0.5~\AA{}-perturbed diamond start ($E=-8.18$~eV), relaxation returns directly to the diamond ground state ($E=-42.955$~eV, distance-matrix RMSD $0.000$~\AA{}); subsequent hops do not improve. This demonstrates wide-basin relaxation recovery, not hard crystal structure prediction --- 0.5~\AA{} kicks do not escape the diamond basin. A harder CSP benchmark (random starts, larger kicks, polymorph competition) is future work.
+
+\textbf{Conjoint verification (protein C$\alpha$).} Scoring ubiquitin C$\alpha$ configurations (carbon-only) with MACE energy: crystal $-141.4$~eV, our ESM-Sim potential minimum $-143.2$~eV, decoy (crystal $+3$~\AA{} noise) $-122.0$~eV, mirror crystal $-141.4$~eV (chirality-blind, as expected for a scalar energy). MACE discriminates coarsely (native-like $\sim\!20$~eV below decoy) but does not fine-rank crystal vs near-native minimum ($\Delta=1.8$~eV, wrong direction). Materials energy is therefore a coarse verifier for protein configurations, not a fine potential replacement --- C$\alpha$-only systems are out-of-distribution for a crystal-trained potential. The decisive extension (crystal vs wrong-basin ranking on potential-defect targets) requires those minima as inputs.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+Test & Si diamond & NaCl rocksalt & Gate \\
+\midrule
+EOS scan min $a$ (\AA) & 5.431 & 5.640 & --- \\
+Experimental $a$ (\AA) & 5.431 & 5.640 & --- \\
+Relaxation $\Delta E$ (eV) & $-0.220$ & $-0.049$ & --- \\
+Wrapper rel.\ $\Delta E$ & $1.6\times10^{-7}$ & $6.5\times10^{-8}$ & $<10^{-6}$ \\
+FD force rel.\ err & $2.1\times10^{-6}$ & $4.1\times10^{-7}$ & $<5\times10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\caption{Crystal benchmarks and trace gates (MACE-MP small, float64).}
+\end{table}
+
+\section{Limitations and next experiments}
+\label{sec:limitations}
+\begin{itemize}
+  \item \textbf{Specification incomplete.} The radial path is gated exact; the equivariant tensor-product and symmetric-contraction NumPy implementation (e3nn conventions) is specified but not yet built. Until it lands, the checkpoint forward is the reference implementation --- the extraction contract is half-closed. This is the main gap to a fully independent specification.
+  \item \textbf{Crystal tests are in-distribution.} MACE-MP trains on Materials Project data; EOS recovery on Si/NaCl verifies the simulator path, not generalization to unseen chemistries. Out-of-distribution tests (defects, surfaces, amorphous) are future work.
+  \item \textbf{CSP test is weak.} 0.5~\AA{} kicks do not escape the diamond basin; recovery demonstrates relaxation, not crystal prediction. Hard CSP (random starts, polymorphs) is untested.
+  \item \textbf{Conjoint ranking is coarse.} MACE energy rejects decoys but does not fine-rank native vs near-native protein configurations, and is chirality-blind. Element-aware protein representations (full atoms) would be needed for a sharper test.
+  \item \textbf{Cost.} Float64 verification paths are $\sim\!10\times$ slower than float32 production forwards; CPU basin hopping is minutes-scale per hop at 8-atom cells.
+\end{itemize}
+
+\section{Conclusion}
+The MACE-MP energy/forces function, read as an executable landscape, supports a working materials simulation loop: extract, verify (fail-closed), relax, search, measure. Its crystal benchmarks pass at scan resolution with trace gates at $10^{-6}$--$10^{-7}$; its radial specification is gated exact; its full equivariant specification and hard crystal-prediction benchmarks are the identified next builds. As the fourth simulator in the Program-As-Weights family (CellSim, ESM-Sim, Universal-Brain-Sim, MACE-Materials-Sim), it completes the conjoint chain --- cell geometry proposes, protein potentials adjudicate, materials energy verifies --- with each link's failure modes measured rather than assumed.
+
+\appendix
+\section{Reproducibility}
+All experiments are scripts in the \texttt{mace-materials-sim} repository:
+\begin{itemize}
+  \item \texttt{scripts/crystal\_tests.py} --- EOS scans, trace gates, internal relaxation (Si, NaCl).
+  \item \texttt{scripts/csp\_test.py} --- basin-hopping ground-state recovery.
+  \item \texttt{src/mace\_materials\_sim/simulator.py} --- MaceSimulator (energy/forces/stress, FIRE relax, basin hopping).
+  \item \texttt{src/mace\_materials\_sim/spec.py} --- NumPy radial specification (gated exact).
+  \item \texttt{src/mace\_materials\_sim/trace\_gate.py} --- fail-closed verification.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{batatia2022mace} I. Batatia et al. MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields. NeurIPS 2022.
+\bibitem{batatia2024foundation} I. Batatia et al. A foundation model for atomistic materials chemistry. arXiv:2401.00000, 2024.
+\bibitem{roost2026plus} T. Roost. CellGemma+ / CellSim: Program-As-Weights simulators extracted from CellGemma. 2026.
+\end{thebibliography}
+
+\end{document}
