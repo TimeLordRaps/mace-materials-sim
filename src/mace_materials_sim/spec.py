@@ -60,6 +60,72 @@ def radial_features(r: np.ndarray, r_max: float) -> np.ndarray:
     return bessel_basis(r, r_max) * polynomial_cutoff(r, r_max)[:, None]
 
 
+def spherical_harmonics_e3nn(dirs: np.ndarray, lmax: int = 3) -> np.ndarray:
+    """e3nn real SH (integral normalization), exact polynomial formulas.
+
+    Input dirs: (..., 3) unit vectors. Output (..., (lmax+1)^2) with
+    ordering [l=0: 1 comp][l=1: x,y,z][l=2: xz,xy,y²-½(x²+z²),yz,½(z²-x²) scaled]
+    [l=3: recursive], each block scaled by sqrt(2l+1)/sqrt(4pi).
+    Formulas transcribed from e3nn/o3/_spherical_harmonics.py.
+    """
+    x, y, z = dirs[..., 0], dirs[..., 1], dirs[..., 2]
+    out = [np.ones_like(x)]
+    if lmax >= 1:
+        out += [x, y, z]
+    if lmax >= 2:
+        s3 = np.sqrt(3.0)
+        sh20 = s3 * x * z
+        sh21 = s3 * x * y
+        y2 = y * y
+        x2z2 = x * x + z * z
+        sh22 = y2 - 0.5 * x2z2
+        sh23 = s3 * y * z
+        sh24 = s3 / 2.0 * (z * z - x * x)
+        out += [sh20, sh21, sh22, sh23, sh24]
+    if lmax >= 3:
+        s3 = np.sqrt(3.0)
+        sh20 = s3 * x * z
+        sh21 = s3 * x * y
+        y2 = y * y
+        x2z2 = x * x + z * z
+        sh24 = s3 / 2.0 * (z * z - x * x)
+        sh30 = np.sqrt(5.0 / 6.0) * (sh20 * z + sh24 * x)
+        sh31 = np.sqrt(5.0) * sh20 * y
+        sh32 = np.sqrt(3.0 / 8.0) * (4.0 * y2 - x2z2) * x
+        sh33 = 0.5 * y * (2.0 * y2 - 3.0 * x2z2)
+        sh34 = np.sqrt(3.0 / 8.0) * z * (4.0 * y2 - x2z2)
+        sh35 = np.sqrt(5.0) * sh24 * y
+        sh36 = np.sqrt(5.0 / 6.0) * (sh24 * z - sh20 * x)
+        out += [sh30, sh31, sh32, sh33, sh34, sh35, sh36]
+    res = np.stack(out, axis=-1)
+    # integral normalization per l block
+    scales = []
+    for l in range(lmax + 1):
+        scales += [np.sqrt(2 * l + 1) / np.sqrt(4 * np.pi)] * (2 * l + 1)
+    return res * np.array(scales)
+
+
+def conv_tp_scalar(h: np.ndarray, sh: np.ndarray, tpw: np.ndarray) -> np.ndarray:
+    """conv_tp for scalar node features (128x0e) x edge SH (L=0..3).
+
+    Gated exact vs checkpoint (err 0.0): output is L-major blocks
+    [L0:128][L1:384][L2:640][L3:896] (total 2048), channel-major within
+    each block; weight w(c,L) = tpw[L*128 + c]; out = w * h[c] * Y_L[m].
+    No Clebsch-Gordan coupling needed (scalar x SH = scaled SH).
+    h: (128,), sh: (16,), tpw: (512,) -> (2048,)
+    """
+    sizes = {0: 1, 1: 3, 2: 5, 3: 7}
+    offs = {0: 0, 1: 1, 2: 4, 3: 9}
+    base = {0: 0, 1: 128, 2: 512, 3: 1152}
+    out = np.zeros(2048, dtype=np.float64)
+    for c in range(128):
+        for L in range(4):
+            w = tpw[L * 128 + c] * h[c]
+            for mm in range(sizes[L]):
+                out[base[L] + c * sizes[L] + mm] = w * sh[offs[L] + mm]
+    return out
+
+
 def mlp_forward(x: np.ndarray, weights: list[np.ndarray], biases: list[np.ndarray]) -> np.ndarray:
     """FullyConnectedNet MLP with silu activations (MACE default) between layers."""
     h = x
