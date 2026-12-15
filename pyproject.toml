@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mace-materials-sim"
+version = "0.1.0"
+description = "Executable energy-landscape simulator extracted from the MACE-MP universal interatomic potential (pure-NumPy spec, ASE relaxation, fail-closed trace gate)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "Tyler Roost" }]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+mace = [
+    "mace-torch",
+    "ase",
+    "torch",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

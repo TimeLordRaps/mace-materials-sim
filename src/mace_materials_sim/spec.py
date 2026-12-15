@@ -2,7 +2,7 @@
 
 Architecture (from checkpoint inspection, ScaleShiftMACE):
   - node_embedding: LinearNodeEmbeddingBlock, element -> 128x0e scalar features
-  - radial_embedding: BesselBasis(10) x PolynomialCutoff(p=6), r_max from checkpoint
+  - radial_embedding: BesselBasis(10) x PolynomialCutoff(p=5), r_max from checkpoint
   - interactions x2 (RealAgnosticResidualInteractionBlock):
       sc = skip_tp(node_feats, node_attrs)
       h = linear_up(node_feats)                      # 128x0e -> 128x0e
@@ -11,14 +11,13 @@ Architecture (from checkpoint inspection, ScaleShiftMACE):
       message = scatter_sum(mji) / avg_num_neighbors, then linear
   - products x2 (symmetric contractions, body order nu=3): many-body features
   - readouts x2: LinearReadoutBlock (128->1, and 128->16->1 MLP)
-  - scale_shift: E = scale * sum(readouts) + shift * n_atoms... (per ScaleShiftBlock)
+  - scale_shift: E = scale * sum(readouts) + shift per node
   - atomic_energies_fn: per-element reference energies added
 
-Verified in NumPy here: radial basis, cutoff envelope, node embedding,
-radial MLP. The equivariant tensor product (e3nn conventions: real SH,
-Clebsch-Gordan coupling, irreps ordering) and symmetric contractions are
-specified in the module docstring roadmap below; their NumPy implementation
-is the remaining spec work, gated against the checkpoint energies/forces.
+Verified end-to-end in pure NumPy (isolated clusters and periodic crystals
+via minimum-image cell shifts) against the MACE-MP small checkpoint to the
+float32-weight floor (~1e-7 relative energy error); individual components
+gated to 1e-13--1e-16.
 
 Tensor-product simplification for this checkpoint: node features are
 128x0e (scalars), so conv_tp(scalar, SH_L) -> SH_L scaled per (channel, L)
@@ -128,6 +127,21 @@ def conv_tp_scalar(h: np.ndarray, sh: np.ndarray, tpw: np.ndarray) -> np.ndarray
     return out
 
 
+def conv_tp_scalar_batch(h_src: np.ndarray, sh: np.ndarray, tpw: np.ndarray) -> np.ndarray:
+    """Vectorized conv_tp_scalar over E edges: (E, 128), (E, 16), (E, 512) -> (E, 2048)."""
+    sizes = (1, 3, 5, 7)
+    offs = (0, 1, 4, 9)
+    base = (0, 128, 512, 1152)
+    e_count = len(h_src)
+    out = np.empty((e_count, 2048), dtype=np.float64)
+    for L in range(4):
+        w = tpw[:, L * 128:(L + 1) * 128] * h_src  # (E, 128)
+        sh_l = sh[:, offs[L]:offs[L] + sizes[L]]  # (E, sizes[L])
+        block = w[:, :, None] * sh_l[:, None, :]
+        out[:, base[L]:base[L] + 128 * sizes[L]] = block.reshape(e_count, 128 * sizes[L])
+    return out
+
+
 def e3nn_linear(x: np.ndarray, weight: np.ndarray, path_weight: float) -> np.ndarray:
     """e3nn Linear for 128x0e+128x1o+128x2e+128x3o -> same (2048,).
 
@@ -182,8 +196,11 @@ def symmetric_contraction(
     """
     A = np.asarray(A, dtype=np.float64)
     b1 = A @ U1  # (128, 1)
-    b2 = np.einsum("ca,cb,abk->ck", A, A, U2)
-    b3 = np.einsum("ca,cb,cd,abdk->ck", A, A, A, U3)
+    t2 = (A @ U2.reshape(16, -1)).reshape(128, 16, -1)
+    b2 = np.einsum("cb,cbk->ck", A, t2)
+    t3 = (A @ U3.reshape(16, -1)).reshape(128, 16, 16, -1)
+    t3b = np.einsum("cb,cbdk->cdk", A, t3)
+    b3 = np.einsum("cd,cdk->ck", A, t3b)
     return (
         w1[z, 0, :] * b1[:, 0]
         + np.einsum("kc,ck->c", w2[z], b2)
@@ -215,39 +232,121 @@ def _silu(x: np.ndarray) -> np.ndarray:
     return x / (1.0 + np.exp(-x))
 
 
+PW_LINEAR = 0.08838834764831845
+PW_SKIP = 0.009369146112448268
+
+
+def extract_params(model) -> dict:
+    """Extract float64 NumPy parameter dict from a MACE ScaleShiftMACE module."""
+    params = {
+        k: v.detach().cpu().numpy().astype(np.float64)
+        for k, v in model.state_dict().items()
+    }
+    for layer in range(2):
+        params[f"interactions.{layer}.linear_up.path_weight"] = np.array(PW_LINEAR)
+        params[f"interactions.{layer}.linear.path_weight"] = np.array(PW_LINEAR)
+        params[f"interactions.{layer}.skip_tp.path_weight"] = np.array(PW_SKIP)
+        params[f"products.{layer}.linear.path_weight"] = np.array(PW_LINEAR)
+        sc = model.products[layer].symmetric_contractions.contractions[0]
+        params[f"products.{layer}.symmetric_contractions.contractions.0"] = {
+            "U_matrix_1": sc.U_matrix_1.detach().cpu().numpy().astype(np.float64),
+            "U_matrix_2": sc.U_matrix_2.detach().cpu().numpy().astype(np.float64),
+            "U_matrix_3": sc.U_matrix_3.detach().cpu().numpy().astype(np.float64),
+            "weights.0": sc.weights[0].detach().cpu().numpy().astype(np.float64),
+            "weights.1": sc.weights[1].detach().cpu().numpy().astype(np.float64),
+            "weights_max": sc.weights_max.detach().cpu().numpy().astype(np.float64),
+        }
+    return params
+
+
+def build_neighbor_edges(
+    positions: np.ndarray,
+    r_max: float = 6.0,
+    cell: np.ndarray | None = None,
+    pbc: tuple[bool, bool, bool] | np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build directed edge lists (src, dst, dist, unit_dir) with optional PBC shifts."""
+    pos = np.asarray(positions, dtype=np.float64)
+    n = len(pos)
+    if n == 0:
+        return np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0), np.zeros((0, 3))
+
+    pbc_flags = (False, False, False) if pbc is None else tuple(bool(x) for x in pbc)
+    if cell is not None and any(pbc_flags):
+        cell_arr = np.asarray(cell, dtype=np.float64)
+        if cell_arr.shape != (3, 3):
+            raise ValueError(f"cell must have shape (3, 3), got {cell_arr.shape}")
+        inv_cell_t = np.linalg.inv(cell_arr.T)
+        # Wrap positions into the primary cell so shift bounds are tight and invariant
+        frac = (pos @ inv_cell_t)
+        for ax, is_pbc in enumerate(pbc_flags):
+            if is_pbc:
+                frac[:, ax] = frac[:, ax] % 1.0
+        pos_wrapped = frac @ cell_arr
+        # Maximum integer shift along each lattice vector for cutoff r_max
+        norms_inv = np.linalg.norm(np.linalg.inv(cell_arr), axis=0)
+        bounds = [
+            int(np.ceil(r_max * norms_inv[ax])) + 1 if pbc_flags[ax] else 0
+            for ax in range(3)
+        ]
+        ranges = [range(-b, b + 1) for b in bounds]
+        src_list, dst_list, r_list, dir_list = [], [], [], []
+        for s0 in ranges[0]:
+            for s1 in ranges[1]:
+                for s2 in ranges[2]:
+                    shift = s0 * cell_arr[0] + s1 * cell_arr[1] + s2 * cell_arr[2]
+                    diff = pos_wrapped[None, :, :] + shift[None, None, :] - pos_wrapped[:, None, :]
+                    dist = np.linalg.norm(diff, axis=-1)
+                    if s0 == 0 and s1 == 0 and s2 == 0:
+                        np.fill_diagonal(dist, np.inf)
+                    ii, jj = np.where((dist > 0.0) & (dist < r_max))
+                    if len(ii):
+                        src_list.append(ii)
+                        dst_list.append(jj)
+                        d_ij = dist[ii, jj]
+                        r_list.append(d_ij)
+                        dir_list.append(diff[ii, jj] / d_ij[:, None])
+        if not src_list:
+            return np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0), np.zeros((0, 3))
+        return (
+            np.concatenate(src_list),
+            np.concatenate(dst_list),
+            np.concatenate(r_list),
+            np.concatenate(dir_list, axis=0),
+        )
+
+    diff = pos[None, :, :] - pos[:, None, :]  # diff[i,j] = pos_j - pos_i
+    dist = np.linalg.norm(diff, axis=-1)
+    np.fill_diagonal(dist, np.inf)
+    ii, jj = np.where((dist > 0.0) & (dist < r_max))
+    if len(ii) == 0:
+        return np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0), np.zeros((0, 3))
+    r = dist[ii, jj]
+    dirs = diff[ii, jj] / r[:, None]
+    return ii.astype(int), jj.astype(int), r.astype(np.float64), dirs.astype(np.float64)
+
+
 def forward_energy(
     positions: np.ndarray,
     atomic_numbers: np.ndarray,
     params: dict,
     r_max: float = 6.0,
     avg_num_neighbors: float = 61.9647,
+    cell: np.ndarray | None = None,
+    pbc: tuple[bool, bool, bool] | np.ndarray | None = None,
 ) -> float:
     """Full MACE-MP small forward pass in NumPy (energy only).
 
     Assembly of the gated pieces, following the checkpoint's wiring:
     node embedding -> [interaction -> product] x2 -> readouts ->
-    scale/shift -> sum + atomic reference energies. Periodic boundary
-    conditions are NOT handled here (isolated cluster with r_max cutoff);
-    the trace gate compares against the checkpoint on the same cluster.
+    scale/shift -> sum + atomic reference energies. Supports both isolated
+    clusters and periodic boundary conditions when ``cell`` and ``pbc``
+    are supplied.
     """
     pos = np.asarray(positions, dtype=np.float64)
     zs = np.asarray(atomic_numbers, dtype=int)
     n = len(zs)
-    # edges within cutoff (i != j), directed both ways via src/dst lists
-    diff = pos[None, :, :] - pos[:, None, :]  # diff[i,j] = pos_j - pos_i
-    dist = np.linalg.norm(diff, axis=-1)
-    src_list, dst_list, r_list, dir_list = [], [], [], []
-    for i in range(n):
-        for j in range(n):
-            if i != j and 0 < dist[i, j] < r_max:
-                src_list.append(i)
-                dst_list.append(j)
-                r_list.append(dist[i, j])
-                dir_list.append(diff[i, j] / dist[i, j])
-    src = np.array(src_list, dtype=int)
-    dst = np.array(dst_list, dtype=int)
-    r = np.array(r_list, dtype=np.float64)
-    dirs = np.array(dir_list, dtype=np.float64) if dir_list else np.zeros((0, 3))
+    src, dst, r, dirs = build_neighbor_edges(pos, r_max=r_max, cell=cell, pbc=pbc)
 
     edge_feats = radial_features(r, r_max) if len(r) else np.zeros((0, 10))
     edge_attrs = spherical_harmonics_e3nn(dirs, lmax=3) if len(r) else np.zeros((0, 16))
@@ -283,10 +382,10 @@ def forward_energy(
             [np.zeros(params[p + f"conv_tp_weights.layer{k}.weight"].shape[1]) for k in range(4)],
         ) if len(r) else np.zeros((0, 512))
         # mji per edge = conv_tp_scalar(h_up[src], edge_attrs, tpw)
-        msg = np.zeros((n, 2048))
-        for e in range(len(r)):
-            mji = conv_tp_scalar(h_up[src[e]], edge_attrs[e], tpw[e])
-            msg[dst[e]] += mji
+        msg = np.zeros((n, 2048), dtype=np.float64)
+        if len(r):
+            mji = conv_tp_scalar_batch(h_up[src], edge_attrs, tpw)
+            np.add.at(msg, dst, mji)
         # message = linear(msg) / avg_num_neighbors (division after linear)
         msg = e3nn_linear_vec(msg, params[p + "linear.weight"], params[p + "linear.path_weight"])
         msg = msg / avg_num_neighbors
@@ -343,3 +442,32 @@ def unreshape_irreps(flat: np.ndarray) -> np.ndarray:
 def e3nn_linear_vec(X: np.ndarray, weight: np.ndarray, path_weight: float) -> np.ndarray:
     """e3nn_linear applied row-wise to (n, 2048)."""
     return np.stack([e3nn_linear(x, weight, path_weight) for x in X]) if len(X) else X.copy()
+
+
+def spec_forces_fd(
+    positions: np.ndarray,
+    atomic_numbers: np.ndarray,
+    params: dict,
+    r_max: float = 6.0,
+    avg_num_neighbors: float = 61.9647,
+    cell: np.ndarray | None = None,
+    pbc: tuple[bool, bool, bool] | np.ndarray | None = None,
+    eps: float = 1e-4,
+) -> np.ndarray:
+    """Central finite-difference forces from the float64 NumPy spec."""
+    pos0 = np.asarray(positions, dtype=np.float64)
+    forces = np.zeros_like(pos0)
+    for i in range(len(pos0)):
+        for c in range(3):
+            p = pos0.copy()
+            p[i, c] += eps
+            e_plus = forward_energy(
+                p, atomic_numbers, params, r_max=r_max, avg_num_neighbors=avg_num_neighbors, cell=cell, pbc=pbc
+            )
+            p = pos0.copy()
+            p[i, c] -= eps
+            e_minus = forward_energy(
+                p, atomic_numbers, params, r_max=r_max, avg_num_neighbors=avg_num_neighbors, cell=cell, pbc=pbc
+            )
+            forces[i, c] = -(e_plus - e_minus) / (2.0 * eps)
+    return forces

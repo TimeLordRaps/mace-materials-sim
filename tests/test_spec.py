@@ -13,6 +13,7 @@ from mace_materials_sim.spec import (
     SILU_NORM_CST,
     bessel_basis,
     conv_tp_scalar,
+    conv_tp_scalar_batch,
     e3nn_linear,
     mlp_forward,
     polynomial_cutoff,
@@ -69,6 +70,16 @@ def test_conv_tp_scalar_shape_and_scaling():
     assert out.shape == (2048,)
     # L=0 block: out[c] = tpw[c] * h[c] * sh[0]
     assert np.allclose(out[:128], tpw[:128] * h * sh[0])
+
+
+def test_conv_tp_scalar_batch_matches_scalar():
+    rng = np.random.default_rng(1)
+    h = rng.normal(size=(5, 128))
+    sh = rng.normal(size=(5, 16))
+    tpw = rng.normal(size=(5, 512))
+    batch_out = conv_tp_scalar_batch(h, sh, tpw)
+    ref_out = np.stack([conv_tp_scalar(h[i], sh[i], tpw[i]) for i in range(5)])
+    assert np.allclose(batch_out, ref_out, atol=1e-15, rtol=1e-15)
 
 
 def test_e3nn_linear_zero_input_zero_output():

@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+title: "MACE-Materials-Sim: Executable Energy-Landscape Simulation Extracted from MACE-MP"
+message: "If you use this software or extracted simulator specification, please cite it as below."
+type: software
+authors:
+  - family-names: Roost
+    given-names: Tyler
+repository-code: "https://github.com/TimeLordRaps/mace-materials-sim"
+license: Apache-2.0
+keywords:
+  - materials-science
+  - interatomic-potentials
+  - mace
+  - simulator-extraction
+  - program-as-weights

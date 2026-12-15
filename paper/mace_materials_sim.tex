@@ -103,7 +103,7 @@ FD force rel.\ err & $2.1\times10^{-6}$ & $4.1\times10^{-7}$ & $<5\times10^{-3}$
 \section{Limitations and next experiments}
 \label{sec:limitations}
 \begin{itemize}
-  \item \textbf{Specification scope.} The NumPy specification covers the isolated-cluster forward pass (no periodic boundary conditions); crystal calculations use the checkpoint path with PBC. The end-to-end gate is at the float32-weight floor ($10^{-7}$--$10^{-6}$ relative), not machine precision, because checkpoint weights are float32. Forces from the NumPy spec are not yet gated (energy only); the wrapper path gates forces at $10^{-6}$.
+  \item \textbf{Specification scope.} The NumPy specification covers both isolated clusters and periodic crystal cells (via minimum-image cell-shift enumeration) with end-to-end energy gated at the float32-weight floor ($10^{-7}$--$10^{-6}$ relative) and finite-difference forces gated against the checkpoint; analytical NumPy gradients are future work, and the wrapper path gates analytical checkpoint forces at $10^{-6}$.
   \item \textbf{Crystal tests are in-distribution.} MACE-MP trains on Materials Project data; EOS recovery on Si/NaCl verifies the simulator path, not generalization to unseen chemistries. Out-of-distribution tests (defects, surfaces, amorphous) are future work.
   \item \textbf{CSP test is weak.} 0.5~\AA{} kicks do not escape the diamond basin; recovery demonstrates relaxation, not crystal prediction. Hard CSP (random starts, polymorphs) is untested.
   \item \textbf{Conjoint ranking is coarse.} MACE energy rejects decoys but does not fine-rank native vs near-native protein configurations, and is chirality-blind. Element-aware protein representations (full atoms) would be needed for a sharper test.
@@ -126,7 +126,7 @@ All experiments are scripts in the \texttt{mace-materials-sim} repository:
 
 \begin{thebibliography}{9}
 \bibitem{batatia2022mace} I. Batatia et al. MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields. NeurIPS 2022.
-\bibitem{batatia2024foundation} I. Batatia et al. A foundation model for atomistic materials chemistry. arXiv:2401.00000, 2024.
+\bibitem{batatia2024foundation} I. Batatia et al. A foundation model for atomistic materials chemistry. arXiv:2401.00096, 2024.
 \bibitem{roost2026plus} T. Roost. CellGemma+ / CellSim: Program-As-Weights simulators extracted from CellGemma. 2026.
 \end{thebibliography}
 

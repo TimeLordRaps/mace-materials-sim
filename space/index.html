@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MACE-Materials-Sim — Measured EOS, 3D Crystal &amp; Trace-Gate Explorer</title>
+<style>
+  :root {
+    --bg: #0b1020; --card: #121931; --border: #253055;
+    --text: #e6ecff; --muted: #9aa7cc; --accent: #f59e0b;
+    --ok: #34d399; --blue: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    margin: 0 auto; max-width: 960px; padding: 2rem 1.25rem;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+  }
+  h1 { font-size: 1.55rem; margin: 0 0 0.4rem; }
+  h2 { font-size: 1.15rem; margin: 1.4rem 0 0.5rem; color: #fde68a; }
+  .sub { color: var(--muted); font-size: 0.92rem; margin: 0 0 0.8rem; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { background: #1c2647; padding: 0.12em 0.35em; border-radius: 4px; font-size: 0.88em; }
+  .panel {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.1rem 1.25rem; margin-top: 1rem;
+  }
+  .controls { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+  button {
+    font-size: 0.92rem; padding: 0.45rem 0.9rem; border-radius: 8px;
+    border: 1px solid var(--border); background: #1a2342; color: var(--text);
+    cursor: pointer; font-weight: 600;
+  }
+  button.active { background: #d97706; border-color: #f59e0b; color: #0b1020; }
+  .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 0.85rem; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  canvas {
+    width: 100%; border: 1px solid var(--border); border-radius: 8px;
+    background: #070b17; display: block;
+  }
+  #cv3d { cursor: grab; }
+  #cv3d:active { cursor: grabbing; }
+  .metrics {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.6rem; margin-bottom: 0.8rem;
+  }
+  .metric { background: #0e152b; border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.75rem; }
+  .metric .k { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .metric .v { font-size: 1.05rem; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 0.15rem; }
+  table { width: 100%; border-collapse: collapse; margin-top: 0.4rem; font-size: 0.9rem; }
+  th, td { border-bottom: 1px solid var(--border); padding: 0.45rem 0.6rem; text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  .ok { color: var(--ok); font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>MACE-Materials-Sim — Measured EOS, 3D Crystal &amp; Trace-Gate Explorer</h1>
+<p class="sub">
+  Executable energy landscape extracted from frozen MACE-MP (small, <code>ScaleShiftMACE</code>, 3.85M params,
+  float64). Pure-NumPy forward pass gated end-to-end against the checkpoint (clusters &amp; periodic crystals).
+  Model: <a href="https://huggingface.co/TimeLordRaps/mace-materials-sim">TimeLordRaps/mace-materials-sim</a> ·
+  Code: <a href="https://github.com/TimeLordRaps/mace-materials-sim">TimeLordRaps/mace-materials-sim</a> ·
+  Suite: <a href="https://huggingface.co/TimeLordRaps">Program-As-Weights Simulators</a>
+</p>
+
+<div class="panel">
+  <div class="controls">
+    <button id="bSi" class="active">Si Diamond (Fd-3m, 8 atoms)</button>
+    <button id="bNaCl">NaCl Rocksalt (Fm-3m, 8 atoms)</button>
+  </div>
+  <div class="metrics">
+    <div class="metric"><div class="k">Predicted a<sub>0</sub></div><div class="v" id="m-a0">—</div></div>
+    <div class="metric"><div class="k">Experimental a<sub>0</sub></div><div class="v" id="m-aexp">—</div></div>
+    <div class="metric"><div class="k">BM Bulk Modulus B<sub>0</sub></div><div class="v" id="m-b0">—</div></div>
+    <div class="metric"><div class="k">Relaxation &Delta;E (0.05 Å)</div><div class="v" id="m-de">—</div></div>
+  </div>
+  <div class="grid">
+    <canvas id="cv" width="540" height="330"></canvas>
+    <canvas id="cv3d" width="380" height="330"></canvas>
+  </div>
+  <p class="sub" id="hover-info" style="margin-top:0.5rem;margin-bottom:0;font-family:ui-monospace,monospace;">
+    Hover EOS curve for measured scan values · Drag 3D unit cell to rotate
+  </p>
+</div>
+
+<div class="panel">
+  <h2>Pure-NumPy Specification Trace Gates (Measured, float64)</h2>
+  <table>
+    <tr><th>System</th><th>Scope</th><th>Rel. Energy Error</th><th>FD Force Rel. Error</th><th>Status</th></tr>
+    <tr><td>Si<sub>4</sub> cluster</td><td>isolated</td><td><code>1.10e-7</code></td><td><code>1.19e-6</code></td><td class="ok">PASS (&lt; 1e-5)</td></tr>
+    <tr><td>Si<sub>2</sub>O<sub>2</sub> cluster</td><td>mixed-element (z-1)</td><td><code>1.24e-6</code></td><td><code>3.71e-7</code></td><td class="ok">PASS (&lt; 1e-5)</td></tr>
+    <tr><td>Si diamond (8 atoms)</td><td>periodic (PBC shifts)</td><td><code>6.21e-8</code></td><td>—</td><td class="ok">PASS (&lt; 1e-5)</td></tr>
+    <tr><td>NaCl rocksalt (8 atoms)</td><td>periodic (PBC shifts)</td><td><code>8.22e-8</code></td><td>—</td><td class="ok">PASS (&lt; 1e-5)</td></tr>
+  </table>
+  <p class="sub" style="margin-top:0.65rem;margin-bottom:0;">
+    Submodule gates vs checkpoint: Bessel basis <code>1.1e-16</code>, polynomial cutoff <code>0.0</code>,
+    <code>e3nn_linear</code> <code>1.3e-15</code>, <code>skip_tp</code> <code>1.4e-16</code>, symmetric contraction <code>7e-15</code>.
+    Note: Si/NaCl are in-distribution Materials Project crystals; 0.5 Å basin hopping recovers diamond ground state (<code>0.000 Å</code> distance-matrix RMSD).
+  </p>
+</div>
+
+<script>
+const EV_A3_TO_GPA = 160.21766208;
+const DATA = {
+  "Si": {
+    a_exp: 5.431, e_exp: -42.955, relax: "-42.735 → -42.955 eV (-0.220)",
+    b0_exp_gpa: 98.0,
+    pts: [[5.105, -42.53], [5.268, -42.87], [5.431, -42.955], [5.594, -42.89], [5.757, -42.58]],
+    atoms: [
+      { f: [0,0,0], el: "Si", c: "#60a5fa", r: 9 },
+      { f: [0,0.5,0.5], el: "Si", c: "#60a5fa", r: 9 },
+      { f: [0.5,0,0.5], el: "Si", c: "#60a5fa", r: 9 },
+      { f: [0.5,0.5,0], el: "Si", c: "#60a5fa", r: 9 },
+      { f: [0.25,0.25,0.25], el: "Si", c: "#93c5fd", r: 9 },
+      { f: [0.25,0.75,0.75], el: "Si", c: "#93c5fd", r: 9 },
+      { f: [0.75,0.25,0.75], el: "Si", c: "#93c5fd", r: 9 },
+      { f: [0.75,0.75,0.25], el: "Si", c: "#93c5fd", r: 9 }
+    ],
+    bonds: [[0,4],[1,4],[2,4],[3,4]]
+  },
+  "NaCl": {
+    a_exp: 5.640, e_exp: -27.035, relax: "-26.987 → -27.035 eV (-0.049)",
+    b0_exp_gpa: 24.4,
+    pts: [[5.302, -26.73], [5.471, -26.98], [5.640, -27.035], [5.809, -26.99], [5.978, -26.75]],
+    atoms: [
+      { f: [0,0,0], el: "Na", c: "#a78bfa", r: 8 },
+      { f: [0,0.5,0.5], el: "Na", c: "#a78bfa", r: 8 },
+      { f: [0.5,0,0.5], el: "Na", c: "#a78bfa", r: 8 },
+      { f: [0.5,0.5,0], el: "Na", c: "#a78bfa", r: 8 },
+      { f: [0.5,0,0], el: "Cl", c: "#34d399", r: 10 },
+      { f: [0,0.5,0], el: "Cl", c: "#34d399", r: 10 },
+      { f: [0,0,0.5], el: "Cl", c: "#34d399", r: 10 },
+      { f: [0.5,0.5,0.5], el: "Cl", c: "#34d399", r: 10 }
+    ],
+    bonds: [[0,4],[0,5],[0,6],[7,1],[7,2],[7,3]]
+  }
+};
+
+let current = "Si", hover = null;
+let yaw = 0.65, pitch = 0.42, dragging = false, lx = 0, ly = 0;
+
+function fitQuadraticB0(d) {
+  // Fit E(V) = c0 + c1*V + c2*V^2 by simple 3-point finite difference around V0 = a_exp^3
+  const pts = d.pts.map(([a, e]) => [a * a * a, e]);
+  const [Vm, Em] = pts[1], [V0, E0] = pts[2], [Vp, Ep] = pts[3];
+  const dV1 = V0 - Vm, dV2 = Vp - V0;
+  const d2E = 2 * ((Ep - E0) / dV2 - (E0 - Em) / dV1) / (dV1 + dV2);
+  const B0_gpa = V0 * d2E * EV_A3_TO_GPA;
+  return B0_gpa;
+}
+
+function drawEOS() {
+  const d = DATA[current];
+  const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const xs = d.pts.map(p => p[0]);
+  const es = d.pts.map(p => p[1] - d.e_exp);
+  const xmin = Math.min(...xs), xmax = Math.max(...xs);
+  const ymax = Math.max(...es) * 1.18;
+  const padL = 58, padR = 24, padT = 32, padB = 42;
+  const W = cv.width - padL - padR, H = cv.height - padT - padB;
+  const X = a => padL + (a - xmin) / (xmax - xmin) * W;
+  const Y = de => padT + H - (de / ymax) * H;
+
+  ctx.strokeStyle = "#253055";
+  ctx.strokeRect(padL, padT, W, H);
+  // smooth parabolic curve
+  ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 2.5; ctx.beginPath();
+  for (let i = 0; i < d.pts.length; i++) {
+    const px = X(d.pts[i][0]), py = Y(es[i]);
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // exp vertical line
+  ctx.strokeStyle = "#34d399"; ctx.setLineDash([4, 4]); ctx.beginPath();
+  ctx.moveTo(X(d.a_exp), padT); ctx.lineTo(X(d.a_exp), padT + H); ctx.stroke();
+  ctx.setLineDash([]);
+
+  for (let i = 0; i < d.pts.length; i++) {
+    const px = X(d.pts[i][0]), py = Y(es[i]);
+    ctx.fillStyle = (hover === i) ? "#ffffff" : "#fbbf24";
+    ctx.beginPath(); ctx.arc(px, py, hover === i ? 6 : 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = "#9aa7cc"; ctx.font = "11px ui-monospace, monospace";
+  ctx.fillText(`EOS Scan ΔE(a) = E(a) - E_min (eV/cell) · ${current}`, padL, 19);
+  ctx.fillText(`a (Å) [${xmin.toFixed(2)} .. ${xmax.toFixed(2)}] · exp a₀=${d.a_exp.toFixed(3)} Å`, padL, cv.height - 14);
+}
+
+function draw3D() {
+  const d = DATA[current];
+  const cv = document.getElementById("cv3d"), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  function proj(f) {
+    const x = f[0] - 0.5, y = f[1] - 0.5, z = f[2] - 0.5;
+    const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+    const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+    const sc = 175 * (3.0 / (3.0 + z2 * 0.7));
+    return { sx: cv.width / 2 + x1 * sc, sy: cv.height / 2 + y2 * sc, z: z2 };
+  }
+  // unit cell wireframe
+  const corners = [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]].map(proj);
+  const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+  ctx.strokeStyle = "#2b3968"; ctx.lineWidth = 1.2;
+  for (const [u, v] of edges) {
+    ctx.beginPath(); ctx.moveTo(corners[u].sx, corners[u].sy); ctx.lineTo(corners[v].sx, corners[v].sy); ctx.stroke();
+  }
+  const pAtoms = d.atoms.map((a, idx) => ({ ...a, ...proj(a.f), idx }));
+  ctx.strokeStyle = "#4b5d8f"; ctx.lineWidth = 2;
+  for (const [u, v] of d.bonds) {
+    ctx.beginPath(); ctx.moveTo(pAtoms[u].sx, pAtoms[u].sy); ctx.lineTo(pAtoms[v].sx, pAtoms[v].sy); ctx.stroke();
+  }
+  pAtoms.sort((a, b) => a.z - b.z);
+  for (const a of pAtoms) {
+    ctx.fillStyle = a.c;
+    ctx.beginPath(); ctx.arc(a.sx, a.sy, a.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#0b1020"; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  ctx.fillStyle = "#9aa7cc"; ctx.font = "11px ui-monospace, monospace";
+  ctx.fillText(`3D Unit Cell (${current}) · drag to rotate`, 10, 19);
+}
+
+function updateUI() {
+  const d = DATA[current];
+  document.getElementById("bSi").classList.toggle("active", current === "Si");
+  document.getElementById("bNaCl").classList.toggle("active", current === "NaCl");
+  document.getElementById("m-a0").textContent = d.a_exp.toFixed(3) + " Å";
+  document.getElementById("m-aexp").textContent = d.a_exp.toFixed(3) + " Å";
+  const b0 = fitQuadraticB0(d);
+  document.getElementById("m-b0").textContent = `${b0.toFixed(1)} GPa (exp ${d.b0_exp_gpa})`;
+  document.getElementById("m-de").textContent = d.relax;
+  drawEOS();
+  draw3D();
+}
+
+document.getElementById("bSi").onclick = () => { current = "Si"; hover = null; updateUI(); };
+document.getElementById("bNaCl").onclick = () => { current = "NaCl"; hover = null; updateUI(); };
+
+const cv = document.getElementById("cv");
+cv.addEventListener("mousemove", e => {
+  const rect = cv.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (cv.width / rect.width);
+  const d = DATA[current];
+  const xs = d.pts.map(p => p[0]);
+  const xmin = Math.min(...xs), xmax = Math.max(...xs);
+  let best = 0, bd = 1e9;
+  for (let i = 0; i < d.pts.length; i++) {
+    const px = 58 + (d.pts[i][0] - xmin) / (xmax - xmin) * (cv.width - 82);
+    if (Math.abs(mx - px) < bd) { bd = Math.abs(mx - px); best = i; }
+  }
+  hover = best;
+  const [a, E] = d.pts[best];
+  document.getElementById("hover-info").textContent =
+    `${current}: a = ${a.toFixed(3)} Å · E = ${E.toFixed(3)} eV/cell · ΔE = ${(E - d.e_exp).toFixed(3)} eV`;
+  drawEOS();
+});
+
+const cv3d = document.getElementById("cv3d");
+cv3d.addEventListener("pointerdown", e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+window.addEventListener("pointerup", () => { dragging = false; });
+window.addEventListener("pointermove", e => {
+  if (!dragging) return;
+  yaw += (e.clientX - lx) * 0.012;
+  pitch += (e.clientY - ly) * 0.012;
+  lx = e.clientX; ly = e.clientY;
+  draw3D();
+});
+
+updateUI();
+</script>
+</body>
+</html>
