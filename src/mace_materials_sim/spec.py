@@ -61,11 +61,12 @@ def radial_features(r: np.ndarray, r_max: float) -> np.ndarray:
 
 
 def spherical_harmonics_e3nn(dirs: np.ndarray, lmax: int = 3) -> np.ndarray:
-    """e3nn real SH (integral normalization), exact polynomial formulas.
+    """e3nn real SH (component normalization), exact polynomial formulas.
 
     Input dirs: (..., 3) unit vectors. Output (..., (lmax+1)^2) with
     ordering [l=0: 1 comp][l=1: x,y,z][l=2: xz,xy,y²-½(x²+z²),yz,½(z²-x²) scaled]
-    [l=3: recursive], each block scaled by sqrt(2l+1)/sqrt(4pi).
+    [l=3: recursive], each block scaled by sqrt(2l+1) (component norm;
+    gated vs checkpoint edge_attrs, ratio sqrt(4pi) vs integral norm).
     Formulas transcribed from e3nn/o3/_spherical_harmonics.py.
     """
     x, y, z = dirs[..., 0], dirs[..., 1], dirs[..., 2]
@@ -98,10 +99,11 @@ def spherical_harmonics_e3nn(dirs: np.ndarray, lmax: int = 3) -> np.ndarray:
         sh36 = np.sqrt(5.0 / 6.0) * (sh24 * z - sh20 * x)
         out += [sh30, sh31, sh32, sh33, sh34, sh35, sh36]
     res = np.stack(out, axis=-1)
-    # integral normalization per l block
+    # component normalization per l block (MACE checkpoint convention,
+    # gated vs captured edge_attrs: torch = integral * sqrt(4pi))
     scales = []
     for l in range(lmax + 1):
-        scales += [np.sqrt(2 * l + 1) / np.sqrt(4 * np.pi)] * (2 * l + 1)
+        scales += [np.sqrt(2 * l + 1)] * (2 * l + 1)
     return res * np.array(scales)
 
 
@@ -126,11 +128,218 @@ def conv_tp_scalar(h: np.ndarray, sh: np.ndarray, tpw: np.ndarray) -> np.ndarray
     return out
 
 
+def e3nn_linear(x: np.ndarray, weight: np.ndarray, path_weight: float) -> np.ndarray:
+    """e3nn Linear for 128x0e+128x1o+128x2e+128x3o -> same (2048,).
+
+    Gated exact vs checkpoint (err 1.3e-15): one instruction per L block;
+    weight is 4 contiguous (128,128) blocks; per block
+    out_L = path_weight * (W_L^T @ x_L) with channel-major layout
+    (block offsets [0,128,512,1152], sizes [1,3,5,7] per channel).
+    path_weight = 1/sqrt(128) for this checkpoint.
+    """
+    sizes = {0: 1, 1: 3, 2: 5, 3: 7}
+    base = {0: 0, 1: 128, 2: 512, 3: 1152}
+    w = np.asarray(weight, dtype=np.float64)
+    y = np.zeros(2048, dtype=np.float64)
+    for L in range(4):
+        WL = w[L * 16384:(L + 1) * 16384].reshape(128, 128)
+        xL = x[base[L]:base[L] + 128 * sizes[L]].reshape(128, sizes[L])
+        y[base[L]:base[L] + 128 * sizes[L]] = (path_weight * (WL.T @ xL)).ravel()
+    return y
+
+
+def skip_tp_forward(h: np.ndarray, z: int, weight: np.ndarray, path_weight: float) -> np.ndarray:
+    """skip_tp: FullyConnectedTensorProduct(128x0e node feats, 89x0e one-hot).
+
+    Gated exact vs checkpoint (err 1.4e-16): single instruction, weight
+    view (128, 89, 128) contiguous; out = path_weight * W[:, z, :].T @ h
+    where z is the atomic number index into the one-hot.
+    """
+    w = np.asarray(weight, dtype=np.float64).reshape(128, 89, 128)
+    return path_weight * (w[:, z, :].T @ np.asarray(h, dtype=np.float64))
+
+
+def symmetric_contraction(
+    A: np.ndarray,
+    z: int,
+    U1: np.ndarray,
+    U2: np.ndarray,
+    U3: np.ndarray,
+    w1: np.ndarray,
+    w2: np.ndarray,
+    wmax: np.ndarray,
+) -> np.ndarray:
+    """MACE symmetric contraction (correlation order 3), per node.
+
+    Gated exact vs checkpoint (err 7e-15). A: (128, 16) aggregated edge
+    features per channel. U1 (16,1), U2 (16,16,4), U3 (16,16,16,23) are
+    the CG coupling tensors. w1 (89,1,128), w2 (89,4,128), wmax (89,23,128)
+    are per-element weights indexed by atomic number z.
+    out[c] = w1[z,0,c]*(U1^T A[c]) + sum_k w2[z,k,c]*B2[c,k]
+           + sum_k wmax[z,k,c]*B3[c,k]
+    with B2[c,k] = sum_ab A[c,a]A[c,b]U2[a,b,k],
+         B3[c,k] = sum_abd A[c,a]A[c,b]A[c,d]U3[a,b,d,k].
+    """
+    A = np.asarray(A, dtype=np.float64)
+    b1 = A @ U1  # (128, 1)
+    b2 = np.einsum("ca,cb,abk->ck", A, A, U2)
+    b3 = np.einsum("ca,cb,cd,abdk->ck", A, A, A, U3)
+    return (
+        w1[z, 0, :] * b1[:, 0]
+        + np.einsum("kc,ck->c", w2[z], b2)
+        + np.einsum("kc,ck->c", wmax[z], b3)
+    )
+
+
+# e3nn normalize2mom(silu) constant: <silu(z)^2>^(-1/2), z~N(0,1),
+# Monte-Carlo seed 0 over 1M samples (e3nn/math/_normalize_activation.py).
+SILU_NORM_CST = 1.6791767923989418
+
+
 def mlp_forward(x: np.ndarray, weights: list[np.ndarray], biases: list[np.ndarray]) -> np.ndarray:
-    """FullyConnectedNet MLP with silu activations (MACE default) between layers."""
+    """e3nn FullyConnectedNet semantics (gated exact, err 1.4e-13).
+
+    Weights stored (in, out). Hidden layers: silu(x @ W/sqrt(h_in)) * CST.
+    Last layer (no activation): x @ W/sqrt(h_in). Biases are empty in
+    this checkpoint (kept for signature compatibility).
+    """
     h = x
     for i, (w, b) in enumerate(zip(weights, biases)):
-        h = h @ w + b
+        h = h @ (w / np.sqrt(w.shape[0])) + b
         if i < len(weights) - 1:
-            h = h / (1.0 + np.exp(-h))  # silu
+            h = (h / (1.0 + np.exp(-h))) * SILU_NORM_CST
     return h
+
+
+def _silu(x: np.ndarray) -> np.ndarray:
+    return x / (1.0 + np.exp(-x))
+
+
+def forward_energy(
+    positions: np.ndarray,
+    atomic_numbers: np.ndarray,
+    params: dict,
+    r_max: float = 6.0,
+    avg_num_neighbors: float = 61.9647,
+) -> float:
+    """Full MACE-MP small forward pass in NumPy (energy only).
+
+    Assembly of the gated pieces, following the checkpoint's wiring:
+    node embedding -> [interaction -> product] x2 -> readouts ->
+    scale/shift -> sum + atomic reference energies. Periodic boundary
+    conditions are NOT handled here (isolated cluster with r_max cutoff);
+    the trace gate compares against the checkpoint on the same cluster.
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    zs = np.asarray(atomic_numbers, dtype=int)
+    n = len(zs)
+    # edges within cutoff (i != j), directed both ways via src/dst lists
+    diff = pos[None, :, :] - pos[:, None, :]  # diff[i,j] = pos_j - pos_i
+    dist = np.linalg.norm(diff, axis=-1)
+    src_list, dst_list, r_list, dir_list = [], [], [], []
+    for i in range(n):
+        for j in range(n):
+            if i != j and 0 < dist[i, j] < r_max:
+                src_list.append(i)
+                dst_list.append(j)
+                r_list.append(dist[i, j])
+                dir_list.append(diff[i, j] / dist[i, j])
+    src = np.array(src_list, dtype=int)
+    dst = np.array(dst_list, dtype=int)
+    r = np.array(r_list, dtype=np.float64)
+    dirs = np.array(dir_list, dtype=np.float64) if dir_list else np.zeros((0, 3))
+
+    edge_feats = radial_features(r, r_max) if len(r) else np.zeros((0, 10))
+    edge_attrs = spherical_harmonics_e3nn(dirs, lmax=3) if len(r) else np.zeros((0, 16))
+
+    # node embedding: e3nn Linear(one-hot): out = pw * W[z-1] (gated exact;
+    # one-hot index is z-1 since atomic_numbers = [1..89], pw = 0.105999788000636)
+    emb_w = params["node_embedding.linear.weight"].reshape(89, 128)
+    emb_pw = float(np.asarray(params.get("node_embedding.path_weight", 0.105999788000636)).ravel()[0])
+    h = emb_pw * emb_w[zs - 1].copy()  # (n, 128) scalar features
+
+    node_energies = np.zeros(n, dtype=np.float64)  # readout sum; ae added at end
+
+    for layer in range(2):
+        p = f"interactions.{layer}."
+        # sc = skip_tp(h, attrs)
+        sc = np.stack(
+            [
+                skip_tp_forward(
+                    h[i], int(zs[i]) - 1,
+                    params[p + "skip_tp.weight"],
+                    params[p + "skip_tp.path_weight"],
+                )
+                for i in range(n)
+            ]
+        ) if n else np.zeros((0, 128))
+        # h_up = linear_up(h): scalar-only input, single instruction
+        w_up = params[p + "linear_up.weight"].reshape(128, 128)
+        h_up = params[p + "linear_up.path_weight"] * (h @ w_up)  # (n,128); W^T@x per node = x@W
+        # tp_weights = conv_tp_weights(edge_feats): MLP 10->64->64->64->512
+        tpw = mlp_forward(
+            edge_feats,
+            [params[p + f"conv_tp_weights.layer{k}.weight"] for k in range(4)],
+            [np.zeros(params[p + f"conv_tp_weights.layer{k}.weight"].shape[1]) for k in range(4)],
+        ) if len(r) else np.zeros((0, 512))
+        # mji per edge = conv_tp_scalar(h_up[src], edge_attrs, tpw)
+        msg = np.zeros((n, 2048))
+        for e in range(len(r)):
+            mji = conv_tp_scalar(h_up[src[e]], edge_attrs[e], tpw[e])
+            msg[dst[e]] += mji
+        # message = linear(msg) / avg_num_neighbors (division after linear)
+        msg = e3nn_linear_vec(msg, params[p + "linear.weight"], params[p + "linear.path_weight"])
+        msg = msg / avg_num_neighbors
+        # reshape_irreps: flat L-major blocks -> (128, 16); gated exact:
+        # A[c,m] = flat[base[L] + c*size[L] + (m-off[L])], m in block L.
+        A = unreshape_irreps(msg)
+        # product: symmetric contraction per node, then linear + sc
+        pp = f"products.{layer}."
+        sc_contraction = params[pp + "symmetric_contractions.contractions.0"]
+        out = np.zeros((n, 128))
+        for i in range(n):
+            out[i] = symmetric_contraction(
+                A[i], int(zs[i]) - 1,
+                sc_contraction["U_matrix_1"], sc_contraction["U_matrix_2"],
+                sc_contraction["U_matrix_3"],
+                sc_contraction["weights.1"], sc_contraction["weights.0"],
+                sc_contraction["weights_max"],
+            )
+        # product linear: scalar-only (128x0e -> 128x0e), single instruction
+        w_prod = params[pp + "linear.weight"].reshape(128, 128)
+        h = params[pp + "linear.path_weight"] * (out @ w_prod) + sc
+        # readout for this layer (gated exact):
+        # readout0: pw * (h . w), pw=0.08838834764831845
+        # readout1: 0.25 * (silu(pw * h@W1) * SILU_NORM_CST) . w2
+        if layer == 0:
+            rw = params["readouts.0.linear.weight"]  # (128,)
+            node_energies = node_energies + 0.08838834764831845 * (h @ rw)
+        else:
+            w1 = params["readouts.1.linear_1.weight"].reshape(128, 16)
+            w2 = params["readouts.1.linear_2.weight"]  # (16,)
+            hidden = _silu(0.08838834764831845 * (h @ w1)) * SILU_NORM_CST
+            node_energies = node_energies + 0.25 * (hidden @ w2)
+
+    scale = float(np.asarray(params["scale_shift.scale"]).ravel()[0])
+    shift = float(np.asarray(params["scale_shift.shift"]).ravel()[0])
+    # Assembly (gated): E = sum_nodes [scale*(readout_sum) + shift] + sum_nodes ae[z]
+    ae = params["atomic_energies_fn.atomic_energies"][zs - 1]
+    return float(np.sum(scale * node_energies + shift) + np.sum(ae))
+
+
+def unreshape_irreps(flat: np.ndarray) -> np.ndarray:
+    """(n, 2048) L-major flat -> (n, 128, 16). Gated exact vs reshape_irreps."""
+    sizes = {0: 1, 1: 3, 2: 5, 3: 7}
+    offs = {0: 0, 1: 1, 2: 4, 3: 9}
+    base = {0: 0, 1: 128, 2: 512, 3: 1152}
+    n = flat.shape[0]
+    A = np.zeros((n, 128, 16), dtype=np.float64)
+    for L in range(4):
+        blk = flat[:, base[L]:base[L] + 128 * sizes[L]].reshape(n, 128, sizes[L])
+        A[:, :, offs[L]:offs[L] + sizes[L]] = blk
+    return A
+
+
+def e3nn_linear_vec(X: np.ndarray, weight: np.ndarray, path_weight: float) -> np.ndarray:
+    """e3nn_linear applied row-wise to (n, 2048)."""
+    return np.stack([e3nn_linear(x, weight, path_weight) for x in X]) if len(X) else X.copy()
