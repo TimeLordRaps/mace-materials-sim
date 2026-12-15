@@ -88,7 +88,12 @@ def main():
     n_trials = 6
     for t in range(n_trials):
         start = random_start(ref, rng)
-        best, e_best, _ = sim.basin_hopping(start, n_hops=12, kick=0.5, seed=100 + t)
+        # Loose hopping tolerance (tight fmax from random starts times out);
+        # tight-relax the winner before scoring against the reference.
+        best, _, _ = sim.basin_hopping(start, n_hops=12, kick=0.5, seed=100 + t,
+                                       relax_fmax=0.05, relax_steps=200)
+        best, _, _ = sim.relax(best)
+        e_best = sim.energy(best)
         epa = e_best / len(ref)
         drms = periodic_sorted_dist_rmsd(best, ref)
         ok = (epa - e_ref < 0.05) and (drms < 0.5)
@@ -101,7 +106,10 @@ def main():
     for t in range(3):
         start = ref.copy()
         start.positions = start.positions + rng.normal(0, 1.5, size=start.positions.shape)
-        best, e_best, _ = sim.basin_hopping(start, n_hops=10, kick=0.5, seed=200 + t)
+        best, _, _ = sim.basin_hopping(start, n_hops=10, kick=0.5, seed=200 + t,
+                                       relax_fmax=0.05, relax_steps=200)
+        best, _, _ = sim.relax(best)
+        e_best = sim.energy(best)
         epa = e_best / len(ref)
         drms = periodic_sorted_dist_rmsd(best, ref)
         print(f"  trial {t}: E={epa:.4f} eV/atom (dE={epa-e_ref:+.4f}) distmatRMSD={drms:.3f} A", flush=True)
