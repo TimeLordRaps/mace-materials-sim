@@ -37,7 +37,25 @@ Universal machine-learned interatomic potentials (`mace_mp`, small: `ScaleShiftM
 | **Internal relaxation (0.05 Å displaced)** | Si `-42.735 → -42.955 eV`; NaCl `-26.987 → -27.035 eV` | $f_{\max} < 10^{-3}$ eV/Å |
 | **Conjoint protein Cα coarse check (ubiquitin)** | crystal `-141.4 eV` vs 3 Å decoy `-122.0 eV` | coarse verifier only |
 
-Full details and honest boundaries (in-distribution crystal training, coarse Cα ranking) are in [`paper/mace_materials_sim.pdf`](paper/mace_materials_sim.pdf).
+### Out-of-Distribution General-Chemistry & Materials Physics Suite (`scripts/ood_materials_benchmark.py`, `ood_materials_results.json`)
+
+To verify that `MaceSimulator` preserves `mace_mp`'s full periodic-table generality without retraining or curve-fitting:
+
+- **Cross-chemistry PBC pure-NumPy spec gates & cell-relaxed lattice constants (`float64`, `FrechetCellFilter` from `+3%` strain):**
+
+| Material | Prototype | Spec Rel. Energy Err | Cell-Relaxed $a_0$ (Å) | Exp. $a_0$ (Å) | Error |
+|---|---|---:|---:|---:|---:|
+| **Cu** | FCC (`4` atoms) | `7.87e-8` | `3.6129` | `3.615` | **`-0.06%`** |
+| **Al** | FCC (`4` atoms) | `1.78e-8` | `4.0537` | `4.050` | **`+0.09%`** |
+| **MgO** | Rocksalt (`8` atoms) | `4.40e-8` (2-at PBC FD `5.00e-7` eV/Å) | `4.2536` | `4.212` | **`+0.99%`** |
+| **GaAs** | Zincblende (`8` atoms) | `3.19e-8` | `5.7372` | `5.653` | **`+1.49%`** |
+
+- **Polymorph ranking (cell-relaxed eV/atom):** `Si`: `diamond (exp) -5.37089` < `beta-Sn -5.13203` < `fcc -4.94661`; `NaCl`: `rocksalt (exp) -3.38079` < `zincblende -3.29492` < `cesiumchloride -3.23259`.
+- **Bounded hard CSP (`1.5 Å` kick & `min_dist >= 1.4 Å` random start + 3-hop BH):** ionic `NaCl` recovers the exact rocksalt ground state from random coordinates (`ΔE = 0.0000 eV/at`, `pbc_dist_rmsd = 0.0004 Å`), whereas directional covalent `Si` stays trapped in higher-energy disordered basins under short hops (`+0.3016` / `+0.3202 eV/at`, `RMSD = 0.356` / `0.438 Å`) — an honest ionic-vs-covalent global-search boundary.
+- **OOD defect & surface physics (`Si`, equilibrium $a = 5.4648\text{ Å}$):** 64→63 atom monovacancy formation energy `E_f = 2.0705 eV` (`2.1359 eV` unrelaxed; softer than PBE DFT `~3.2–3.6 eV` due to Materials Project-trained uMLIP bond-breaking softening); 32-atom `Si(100)` slab surface energy `γ = 1.636 J/m²` (`0.1021 eV/Å²`).
+- **All-atom organic / peptide C/N/O/H validation (`CH3CONHCH3`, 12 atoms):** pure-NumPy trace gate `rel_E = 1.16e-8`, `FD_F = 1.09e-4` (PASS); relaxes tightly to planar trans-amide (`-68.0405 → -68.0785 eV`, `RMSD = 0.0252 Å`) and penalizes distorted decoys (`+11.57 eV` for `1.25×` stretch, `+22.68 eV` for `0.80×` compression, `+1066.47 eV` for `0.4 Å` noise).
+
+Full details and honest boundaries (in-distribution crystal training, covalent CSP basin trapping, uMLIP vacancy softening) are in [`paper/mace_materials_sim.pdf`](paper/mace_materials_sim.pdf) and [`ood_materials_results.json`](ood_materials_results.json).
 
 ## Zero-SGD Simulator Extraction Family
 
@@ -71,7 +89,8 @@ mace-materials-sim/
 │   ├── spec.py                          # Complete pure-NumPy MACE-MP spec (cluster + PBC + FD forces)
 │   ├── simulator.py                     # MaceSimulator (energy/forces/stress, FIRE, basin hopping)
 │   └── trace_gate.py                    # Fail-closed wrapper, FD force, and spec verification gates
-├── scripts/                             # full_forward_gate.py, crystal_tests.py, csp_test.py, csp_hard.py
+├── scripts/                             # full_forward_gate.py, crystal_tests.py, csp_hard.py, ood_materials_benchmark.py
+├── ood_materials_results.json           # Machine-readable cross-chemistry & OOD benchmark metrics
 └── tests/                               # Pytest suite (spec + simulator + trace gates)
 ```
 
