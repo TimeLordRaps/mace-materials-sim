@@ -117,7 +117,7 @@ Beyond the Si/NaCl benchmarks, the extracted simulator was tested across chemist
 \end{itemize}
 
 \section{Conclusion}
-The MACE-MP energy/forces function, read as an executable landscape, supports a working materials simulation loop: extract, verify (fail-closed), relax, search, measure. Its crystal benchmarks pass at scan resolution with trace gates at $10^{-6}$--$10^{-7}$; its full NumPy specification is gated end-to-end at the float32-weight floor; hard crystal-prediction benchmarks (random starts, polymorph competition) are the identified next build. As the fourth simulator in the Program-As-Weights family (CellSim, ESM-Sim, Universal-Brain-Sim, MACE-Materials-Sim), it completes the conjoint chain --- cell geometry proposes, protein potentials adjudicate, materials energy verifies --- with each link's failure modes measured rather than assumed.
+The MACE-MP energy/forces function, read as an executable landscape, supports a working materials simulation loop: extract, verify (fail-closed), relax, search, measure. Its crystal benchmarks pass at scan resolution with trace gates at $10^{-6}$--$10^{-7}$; its full NumPy specification is gated end-to-end at the float32-weight floor; hard crystal-prediction benchmarks are measured (polymorph ranking correct; random-start recovery exact for NaCl, landscape-limited negative for Si). As the fourth simulator in the Program-As-Weights family (CellSim, ESM-Sim, Universal-Brain-Sim, MACE-Materials-Sim), it completes the conjoint chain --- cell geometry proposes, protein potentials adjudicate, materials energy verifies --- with each link's failure modes measured rather than assumed.
 
 \appendix
 \section{Reproducibility}
@@ -125,6 +125,8 @@ All experiments are scripts in the \texttt{mace-materials-sim} repository:
 \begin{itemize}
   \item \texttt{scripts/crystal\_tests.py} --- EOS scans, trace gates, internal relaxation (Si, NaCl).
   \item \texttt{scripts/csp\_test.py} --- basin-hopping ground-state recovery.
+  \item \texttt{scripts/csp\_hard.py} --- polymorph ranking + random-start CSP; \texttt{scripts/csp\_random.py} --- minimum-distance random-start CSP (12/50-hop budgets, overlap-collapse guard).
+  \item \texttt{scripts/ood\_materials\_benchmark.py} --- cross-chemistry gates, polymorphs, defects/surfaces, organic molecule (results: \texttt{ood\_materials\_results.json}).
   \item \texttt{src/mace\_materials\_sim/simulator.py} --- MaceSimulator (energy/forces/stress, FIRE relax, basin hopping).
   \item \texttt{src/mace\_materials\_sim/spec.py} --- complete NumPy specification of the forward pass (gated end-to-end, rel.\ err $\sim\!10^{-7}$); \texttt{scripts/full\_forward\_gate.py} reproduces the gate.
   \item \texttt{src/mace\_materials\_sim/trace\_gate.py} --- fail-closed verification.
