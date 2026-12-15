@@ -1,0 +1,201 @@
+{
+  "model": "mace_mp (small)",
+  "device": "cpu",
+  "dtype": "float64",
+  "cross_chemistry_eos": [
+    {
+      "material": "Cu",
+      "prototype": "fcc",
+      "a_exp_A": 3.615,
+      "spec_rel_E": 7.865115431140019e-08,
+      "eos_scan": [
+        {
+          "a": 3.3981,
+          "energy_eV": -15.441022
+        },
+        {
+          "a": 3.5066,
+          "energy_eV": -16.172209
+        },
+        {
+          "a": 3.615,
+          "energy_eV": -16.361615
+        },
+        {
+          "a": 3.7235,
+          "energy_eV": -16.208713
+        },
+        {
+          "a": 3.8319,
+          "energy_eV": -15.829981
+        }
+      ],
+      "eos_grid_min_a_A": 3.615,
+      "a_relaxed_A": 3.6129,
+      "a_error_pct": -0.06,
+      "relax_steps": 16,
+      "fmax": 5.813094836818724e-15,
+      "e_relaxed_per_atom_eV": -4.09042
+    },
+    {
+      "material": "Al",
+      "prototype": "fcc",
+      "a_exp_A": 4.05,
+      "spec_rel_E": 1.7806685914116684e-08,
+      "eos_scan": [
+        {
+          "a": 3.807,
+          "energy_eV": -14.16651
+        },
+        {
+          "a": 3.9285,
+          "energy_eV": -14.681199
+        },
+        {
+          "a": 4.05,
+          "energy_eV": -14.838278
+        },
+        {
+          "a": 4.1715,
+          "energy_eV": -14.723908
+        },
+        {
+          "a": 4.293,
+          "energy_eV": -14.411883
+        }
+      ],
+      "eos_grid_min_a_A": 4.05,
+      "a_relaxed_A": 4.0537,
+      "a_error_pct": 0.09,
+      "relax_steps": 18,
+      "fmax": 4.323948451407834e-15,
+      "e_relaxed_per_atom_eV": -3.70959
+    },
+    {
+      "material": "MgO",
+      "prototype": "rocksalt",
+      "a_exp_A": 4.212,
+      "spec_rel_E": 4.4014643162431726e-08,
+      "eos_scan": [
+        {
+          "a": 3.9593,
+          "energy_eV": -45.865082
+        },
+        {
+          "a": 4.0856,
+          "energy_eV": -47.286566
+        },
+        {
+          "a": 4.212,
+          "energy_eV": -47.831053
+        },
+        {
+          "a": 4.3384,
+          "energy_eV": -47.740082
+        },
+        {
+          "a": 4.4647,
+          "energy_eV": -47.140675
+        }
+      ],
+      "eos_grid_min_a_A": 4.212,
+      "a_relaxed_A": 4.2536,
+      "a_error_pct": 0.99,
+      "relax_steps": 21,
+      "fmax": 6.887096770175978e-15,
+      "e_relaxed_per_atom_eV": -5.98277
+    },
+    {
+      "material": "GaAs",
+      "prototype": "zincblende",
+      "a_exp_A": 5.653,
+      "spec_rel_E": 3.189346484802672e-08,
+      "eos_scan": [
+        {
+          "a": 5.3138,
+          "energy_eV": -30.605687
+        },
+        {
+          "a": 5.4834,
+          "energy_eV": -32.626836
+        },
+        {
+          "a": 5.653,
+          "energy_eV": -33.385429
+        },
+        {
+          "a": 5.8226,
+          "energy_eV": -33.394281
+        },
+        {
+          "a": 5.9922,
+          "energy_eV": -32.955542
+        }
+      ],
+      "eos_grid_min_a_A": 5.8226,
+      "a_relaxed_A": 5.7372,
+      "a_error_pct": 1.49,
+      "relax_steps": 21,
+      "fmax": 2.352167814170597e-14,
+      "e_relaxed_per_atom_eV": -4.18261
+    }
+  ],
+  "spec_mgo_prim_max_dF_eV_A": 5e-07,
+  "polymorph_ranking": {
+    "Si_eV_per_atom": {
+      "diamond (exp)": -5.37089,
+      "beta-Sn": -5.13203,
+      "fcc": -4.94661
+    },
+    "NaCl_eV_per_atom": {
+      "rocksalt (exp)": -3.38079,
+      "zincblende": -3.29492,
+      "cesiumchloride": -3.23259
+    }
+  },
+  "hard_csp": [
+    {
+      "system": "Si_diamond_8atom",
+      "ref_eV_per_atom": -5.36933,
+      "kick_1.5A_dE_per_atom": 0.3016,
+      "kick_1.5A_pbc_dist_rmsd": 0.3556,
+      "random_bh3_dE_per_atom": 0.3202,
+      "random_bh3_pbc_dist_rmsd": 0.4376
+    },
+    {
+      "system": "NaCl_rocksalt_8atom",
+      "ref_eV_per_atom": -3.37939,
+      "kick_1.5A_dE_per_atom": 0.2722,
+      "kick_1.5A_pbc_dist_rmsd": 0.3792,
+      "random_bh3_dE_per_atom": 0.0,
+      "random_bh3_pbc_dist_rmsd": 0.0004
+    }
+  ],
+  "si_vacancy_and_surface": {
+    "a_si_eq_A": 5.4648,
+    "mu_si_eV_per_atom": -5.3709,
+    "vacancy_unrelaxed_eV": 2.1359,
+    "vacancy_relaxed_eV": 2.0705,
+    "vacancy_relax_steps": 19,
+    "slab_atoms": 32,
+    "slab_area_A2": 59.728,
+    "si100_unrelaxed_J_m2": 1.638,
+    "si100_relaxed_J_m2": 1.636,
+    "si100_relaxed_eV_A2": 0.1021,
+    "slab_relax_steps": 19
+  },
+  "organic_peptide_nma": {
+    "formula": "CH3CONHCH3 (12 atoms: C, N, O, H)",
+    "spec_rel_E": 1.1591133240850985e-08,
+    "force_fd_rel_err": 0.00010888904172889902,
+    "e_init_eV": -68.04054,
+    "e_relaxed_eV": -68.07851,
+    "relax_steps": 53,
+    "rmsd_init_vs_relaxed_A": 0.0252,
+    "decoy_stretch_1.25x_dE_eV": 11.5712,
+    "decoy_compress_0.80x_dE_eV": 22.6831,
+    "decoy_noise_0.4A_dE_eV": 1066.4742,
+    "beats_all_decoys": true
+  },
+  "elapsed_seconds": 157.35
+}
